@@ -8,9 +8,8 @@ kernel-level port quarantine / unblock automation for the adaptive firewall.
 """
 
 import logging
-import os
 import time
-from typing import Dict, List, Optional, Set
+from typing import Dict, List, Tuple
 
 try:
     import psutil
@@ -18,6 +17,7 @@ except ImportError:
     psutil = None
 
 logger = logging.getLogger("firewall.ports")
+VALID_PROTOCOLS = {"TCP", "UDP", "UDP/TCP", "TCP/UDP"}
 
 # Comprehensive knowledge base of common network ports and services
 WELL_KNOWN_PORTS: Dict[int, Dict[str, str]] = {
@@ -259,7 +259,6 @@ class PortSentinel:
 
         # 2. Build complete list merging active listeners & catalog
         results = []
-        handled_ports: Set[int] = set()
 
         # Combine active listeners with catalog
         all_candidate_ports = set(active_listeners.keys()) | set(WELL_KNOWN_PORTS.keys())
@@ -328,16 +327,38 @@ class PortSentinel:
 
         return results
 
+    @staticmethod
+    def _validate_port_protocol(port, protocol: str = "TCP") -> Tuple[int, str]:
+        """Validate TCP/UDP port range (1-65535) and protocol string."""
+        if isinstance(port, bool):
+            raise ValueError("Invalid port number")
+        try:
+            port_num = int(port)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Invalid port number: {port!r}") from exc
+        if not (1 <= port_num <= 65535):
+            raise ValueError(f"Port {port_num} out of valid range (1-65535)")
+        proto_norm = str(protocol or "TCP").strip().upper()
+        if proto_norm not in VALID_PROTOCOLS:
+            raise ValueError(f"Unsupported protocol '{protocol}'. Expected TCP, UDP, or UDP/TCP")
+        return port_num, proto_norm
+
     def close_port(self, port: int, protocol: str = "TCP", reason: str = "Manual SOC Operator Quarantine") -> dict:
         """
         Close and quarantine a port via kernel firewall drop rule.
         """
-        port = int(port)
-        protocol = str(protocol).upper()
+        try:
+            port_num, proto_norm = self._validate_port_protocol(port, protocol)
+        except ValueError as e:
+            return {
+                "success": False,
+                "error": "invalid_input",
+                "message": str(e),
+            }
 
-        self.blocked_ports[port] = {
-            "port": port,
-            "protocol": protocol,
+        self.blocked_ports[port_num] = {
+            "port": port_num,
+            "protocol": proto_norm,
             "blocked_at": time.time(),
             "reason": reason,
         }
@@ -345,73 +366,88 @@ class PortSentinel:
         # Inject kernel rule if kernel_enforcer is connected
         if self.kernel_enforcer and hasattr(self.kernel_enforcer, "inject_port_drop"):
             try:
-                self.kernel_enforcer.inject_port_drop(port, protocol)
+                self.kernel_enforcer.inject_port_drop(port_num, proto_norm)
             except Exception as e:
                 logger.error("Error executing kernel_enforcer.inject_port_drop: %s", e)
         else:
-            logger.info("[PORT SENTINEL] Enforced kernel DROP on Port %d/%s (%s)", port, protocol, reason)
+            logger.info("[PORT SENTINEL] Enforced kernel DROP on Port %d/%s (%s)", port_num, proto_norm, reason)
 
         # Log audit entry to database
         if self.db_manager and hasattr(self.db_manager, "log_event"):
             try:
                 self.db_manager.log_event(
                     threat_type="PORT_QUARANTINE",
-                    source_ip=f"PORT:{port}",
+                    source_ip=f"PORT:{port_num}",
                     action_taken="DROP_PORT",
                     anomaly_score=1.0,
-                    explanation=f"Port {port}/{protocol} closed by SOC operator: {reason}",
+                    explanation=f"Port {port_num}/{proto_norm} closed by SOC operator: {reason}",
                 )
             except Exception as e:
                 logger.debug("Failed to log port closure to DB: %s", e)
 
         return {
             "success": True,
-            "port": port,
-            "protocol": protocol,
+            "port": port_num,
+            "protocol": proto_norm,
             "status": "CLOSED",
             "state_label": "Quarantined (Kernel Dropped)",
-            "message": f"Port {port}/{protocol} successfully closed and dropped at kernel level.",
+            "message": f"Port {port_num}/{proto_norm} successfully closed and dropped at kernel level.",
         }
 
     def open_port(self, port: int, protocol: str = "TCP") -> dict:
         """
         Re-open and unblock a quarantined port.
         """
-        port = int(port)
-        protocol = str(protocol).upper()
+        try:
+            port_num, proto_norm = self._validate_port_protocol(port, protocol)
+        except ValueError as e:
+            return {
+                "success": False,
+                "error": "invalid_input",
+                "message": str(e),
+            }
 
-        if port in self.blocked_ports:
-            del self.blocked_ports[port]
+        self.blocked_ports.pop(port_num, None)
 
         # Remove kernel rule
         if self.kernel_enforcer and hasattr(self.kernel_enforcer, "remove_port_drop"):
             try:
-                self.kernel_enforcer.remove_port_drop(port, protocol)
+                self.kernel_enforcer.remove_port_drop(port_num, proto_norm)
             except Exception as e:
                 logger.error("Error executing kernel_enforcer.remove_port_drop: %s", e)
         else:
-            logger.info("[PORT SENTINEL] Removed kernel DROP on Port %d/%s", port, protocol)
+            logger.info("[PORT SENTINEL] Removed kernel DROP on Port %d/%s", port_num, proto_norm)
 
         # Log audit entry to database
         if self.db_manager and hasattr(self.db_manager, "log_event"):
             try:
                 self.db_manager.log_event(
                     threat_type="PORT_UNBLOCK",
-                    source_ip=f"PORT:{port}",
+                    source_ip=f"PORT:{port_num}",
                     action_taken="ALLOW_PORT",
                     anomaly_score=0.0,
-                    explanation=f"Port {port}/{protocol} re-opened by SOC operator",
+                    explanation=f"Port {port_num}/{proto_norm} re-opened by SOC operator",
                 )
             except Exception as e:
                 logger.debug("Failed to log port unblock to DB: %s", e)
 
         return {
             "success": True,
-            "port": port,
-            "protocol": protocol,
+            "port": port_num,
+            "protocol": proto_norm,
             "status": "OPEN",
             "state_label": "Restored / Open",
-            "message": f"Port {port}/{protocol} successfully unblocked.",
+            "message": f"Port {port_num}/{proto_norm} successfully unblocked.",
+        }
+
+    def get_summary(self) -> dict:
+        """Return aggregate port activity and quarantine counts."""
+        all_ports = self.scan_ports()
+        return {
+            "total": len(all_ports),
+            "active_count": sum(1 for p in all_ports if p["is_listening"]),
+            "closed_count": sum(1 for p in all_ports if not p["is_listening"] or p["is_blocked"]),
+            "blocked_count": sum(1 for p in all_ports if p["is_blocked"]),
         }
 
     def search(self, query: str = "", filter_status: str = "ALL") -> List[dict]:

@@ -9,6 +9,7 @@ and regional risk scoring for real-time network flow enrichment.
 
 import ipaddress
 import logging
+import zlib
 from typing import Dict, Any, Optional
 
 logger = logging.getLogger("firewall.geo_intel")
@@ -87,8 +88,8 @@ class GeoIPIntelligence:
                     "risk_score": data["risk_score"],
                 }
 
-        # Deterministic hash lookup for simulated external IPs
-        ip_hash = hash(ip_str) % len(self._geo_pool)
+        # Deterministic CRC32 lookup for simulated external IPs (stable across restarts)
+        ip_hash = zlib.crc32(ip_str.encode("utf-8")) % len(self._geo_pool)
         meta = self._geo_pool[ip_hash]
         return {
             "ip": ip_str,

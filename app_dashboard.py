@@ -13,6 +13,7 @@ Implements complete requirements and architecture from Phase-1 Specifications:
   - Slide 14: Expected Outcomes & Target Deployment Environments
 """
 
+import ipaddress
 import json
 import logging
 import os
@@ -2308,6 +2309,18 @@ def create_dashboard_app(
 </body>
 </html>"""
 
+    def _get_ports_engine():
+        """Lazily initialize or return the shared PortSentinel instance."""
+        ports_engine = getattr(app, "fw_ports", None)
+        if not ports_engine:
+            from port_sentinel import PortSentinel
+            ports_engine = PortSentinel(
+                kernel_enforcer=getattr(app, "fw_kernel", None),
+                db_manager=getattr(app, "fw_db", None),
+            )
+            app.fw_ports = ports_engine
+        return ports_engine
+
     # ------------------------------------------------------------------
     # Flask Web Routes & JSON Telemetry Endpoints
     # ------------------------------------------------------------------
@@ -2326,11 +2339,7 @@ def create_dashboard_app(
         blk = stats.get('active_blocks', 0)
         lat = stats.get('avg_latency_ms', 1.15)
 
-        ports_engine = getattr(app, "fw_ports", None)
-        if not ports_engine:
-            from port_sentinel import PortSentinel
-            ports_engine = PortSentinel(kernel_enforcer=getattr(app, "fw_kernel", None), db_manager=getattr(app, "fw_db", None))
-            app.fw_ports = ports_engine
+        ports_engine = _get_ports_engine()
         
         try:
             initial_ports = ports_engine.scan_ports()
@@ -2391,6 +2400,7 @@ def create_dashboard_app(
     @app.route("/api/events")
     def api_events():
         limit = request.args.get("limit", 50, type=int)
+        limit = max(1, min(limit, 500))
         if app.fw_db:
             events = app.fw_db.get_recent_events(limit)
             if hasattr(app, "fw_geo") and app.fw_geo:
@@ -2567,18 +2577,24 @@ def create_dashboard_app(
 
     @app.route("/api/unblock", methods=["POST"])
     def api_unblock():
-        data = request.get_json() or {}
-        ip = data.get("ip", "")
-        if app.fw_kernel and ip:
+        data = request.get_json(silent=True) or {}
+        ip = str(data.get("ip", "")).strip()
+        try:
+            ipaddress.ip_address(ip)
+        except ValueError:
+            return jsonify({"status": "error", "msg": "Invalid IP address"}), 400
+        if app.fw_kernel:
             import asyncio
             loop = asyncio.new_event_loop()
-            loop.run_until_complete(app.fw_kernel.remove_rule(ip))
-            loop.close()
+            try:
+                loop.run_until_complete(app.fw_kernel.remove_rule(ip))
+            finally:
+                loop.close()
             if app.fw_db:
                 app.fw_db.update_rule_status(ip, "MANUALLY_REMOVED")
             logger.info("Manual unblock: %s", ip)
             return jsonify({"status": "ok", "ip": ip})
-        return jsonify({"status": "error", "msg": "No kernel enforcer or invalid IP"}), 400
+        return jsonify({"status": "error", "msg": "No kernel enforcer active"}), 400
 
     @app.route("/api/retrain", methods=["POST"])
     def api_retrain():
@@ -2605,13 +2621,17 @@ def create_dashboard_app(
 
     @app.route("/api/attack/start", methods=["POST"])
     def api_attack_start():
-        data = request.get_json() or {}
-        vector = data.get("vector", "SYN_FLOOD")
-        intensity = int(data.get("intensity", 60))
-        duration = int(data.get("duration", 15))
+        data = request.get_json(silent=True) or {}
+        vector = str(data.get("vector", "SYN_FLOOD"))
+        try:
+            intensity = max(1, min(int(data.get("intensity", 60)), 1000))
+            duration = max(1, min(int(data.get("duration", 15)), 300))
+        except (TypeError, ValueError):
+            return jsonify({"status": "error", "message": "Intensity and duration must be integers"}), 400
         if hasattr(app, "fw_attack_sim") and app.fw_attack_sim:
             res = app.fw_attack_sim.start_attack(vector, intensity, duration)
-            return jsonify(res)
+            code = 400 if res.get("status") == "error" else 200
+            return jsonify(res), code
         return jsonify({"status": "error", "message": "Attack simulator not initialized"}), 400
 
     @app.route("/api/attack/stop", methods=["POST"])
@@ -2680,11 +2700,7 @@ def create_dashboard_app(
 
     @app.route("/api/ports")
     def api_ports():
-        ports_engine = getattr(app, "fw_ports", None)
-        if not ports_engine:
-            from port_sentinel import PortSentinel
-            ports_engine = PortSentinel(kernel_enforcer=getattr(app, "fw_kernel", None), db_manager=getattr(app, "fw_db", None))
-            app.fw_ports = ports_engine
+        ports_engine = _get_ports_engine()
         all_ports = ports_engine.scan_ports()
         active_count = sum(1 for p in all_ports if p["is_listening"])
         closed_count = sum(1 for p in all_ports if not p["is_listening"] or p["is_blocked"])
@@ -2699,11 +2715,7 @@ def create_dashboard_app(
 
     @app.route("/api/ports/search")
     def api_ports_search():
-        ports_engine = getattr(app, "fw_ports", None)
-        if not ports_engine:
-            from port_sentinel import PortSentinel
-            ports_engine = PortSentinel(kernel_enforcer=getattr(app, "fw_kernel", None), db_manager=getattr(app, "fw_db", None))
-            app.fw_ports = ports_engine
+        ports_engine = _get_ports_engine()
         q = request.args.get("q", "")
         status_filter = request.args.get("status", "ALL")
         filtered = ports_engine.search(query=q, filter_status=status_filter)
@@ -2716,34 +2728,26 @@ def create_dashboard_app(
 
     @app.route("/api/ports/close", methods=["POST"])
     def api_ports_close():
-        ports_engine = getattr(app, "fw_ports", None)
-        if not ports_engine:
-            from port_sentinel import PortSentinel
-            ports_engine = PortSentinel(kernel_enforcer=getattr(app, "fw_kernel", None), db_manager=getattr(app, "fw_db", None))
-            app.fw_ports = ports_engine
+        ports_engine = _get_ports_engine()
         data = request.get_json(silent=True) or {}
         port = data.get("port")
         if port is None:
-            return jsonify({"status": "error", "message": "Port number is required"}), 400
+            return jsonify({"success": False, "status": "error", "message": "Port number is required"}), 400
         protocol = data.get("protocol", "TCP")
         reason = data.get("reason", "Operator manual closure via Port Sentinel")
         result = ports_engine.close_port(port=port, protocol=protocol, reason=reason)
-        return jsonify(result)
+        return jsonify(result), (200 if result.get("success") else 400)
 
     @app.route("/api/ports/open", methods=["POST"])
     def api_ports_open():
-        ports_engine = getattr(app, "fw_ports", None)
-        if not ports_engine:
-            from port_sentinel import PortSentinel
-            ports_engine = PortSentinel(kernel_enforcer=getattr(app, "fw_kernel", None), db_manager=getattr(app, "fw_db", None))
-            app.fw_ports = ports_engine
+        ports_engine = _get_ports_engine()
         data = request.get_json(silent=True) or {}
         port = data.get("port")
         if port is None:
-            return jsonify({"status": "error", "message": "Port number is required"}), 400
+            return jsonify({"success": False, "status": "error", "message": "Port number is required"}), 400
         protocol = data.get("protocol", "TCP")
         result = ports_engine.open_port(port=port, protocol=protocol)
-        return jsonify(result)
+        return jsonify(result), (200 if result.get("success") else 400)
 
     @app.route("/api/health")
     def api_health():

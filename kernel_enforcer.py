@@ -35,7 +35,7 @@ import subprocess
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Set
+from typing import Dict, List, Optional, Set, Tuple
 
 import config
 
@@ -139,6 +139,7 @@ class KernelEnforcer:
             logger.warning("KernelEnforcer: DRY-RUN mode (nftables unavailable or simulation)")
 
         self.registry = RuleRegistry()
+        self._port_rules: Dict[Tuple[int, str], dict] = {}
         self._whitelist: Set[str] = set(config.WHITELIST_IPS)
         self._running = False
 
@@ -324,23 +325,95 @@ class KernelEnforcer:
         ]
         return self._run_nft(cmd_accept) and self._run_nft(cmd_drop)
 
+    @staticmethod
+    def _parse_port_protocols(port: int, protocol: str = "TCP") -> Tuple[int, List[str]]:
+        """Validate port bounds (1-65535) and normalize protocol specifier(s)."""
+        if isinstance(port, bool):
+            raise ValueError("Invalid port number")
+        port_num = int(port)
+        if not (1 <= port_num <= 65535):
+            raise ValueError(f"Port {port_num} out of valid range (1-65535)")
+        raw_parts = [p.strip().lower() for p in str(protocol or "TCP").split("/") if p.strip()]
+        if not raw_parts or any(p not in {"tcp", "udp"} for p in raw_parts):
+            raise ValueError(f"Unsupported protocol '{protocol}'; expected TCP, UDP, or UDP/TCP")
+        # Deduplicate while preserving order
+        protos = list(dict.fromkeys(raw_parts))
+        return port_num, protos
+
     def inject_port_drop(self, port: int, protocol: str = "TCP") -> bool:
-        """Inject a kernel rule dropping all traffic to a specific port."""
-        proto = protocol.lower()
-        cmd = [
-            "nft", "add", "rule", "inet", config.NFT_TABLE_NAME,
-            config.NFT_CHAIN_INPUT,
-            proto, "dport", str(port),
-            "counter", "drop",
-        ]
-        success = self._run_nft(cmd)
-        logger.info("Kernel port drop enforced on %d/%s", port, protocol)
-        return success
+        """Inject kernel rule(s) dropping inbound traffic to a specific port."""
+        try:
+            port_num, protos = self._parse_port_protocols(port, protocol)
+        except (TypeError, ValueError) as e:
+            logger.warning("Rejected port drop request: %s", e)
+            return False
+
+        all_ok = True
+        for proto in protos:
+            key = (port_num, proto)
+            if key in self._port_rules:
+                continue
+            cmd = [
+                "nft", "add", "rule", "inet", config.NFT_TABLE_NAME,
+                config.NFT_CHAIN_INPUT,
+                proto, "dport", str(port_num),
+                "counter", "drop",
+            ]
+            if self._run_nft(cmd):
+                self._port_rules[key] = {
+                    "port": port_num,
+                    "protocol": proto.upper(),
+                    "created_at": time.monotonic(),
+                }
+            else:
+                all_ok = False
+
+        if all_ok:
+            logger.info("Kernel port drop enforced on %d/%s", port_num, "/".join(p.upper() for p in protos))
+        return all_ok
 
     def remove_port_drop(self, port: int, protocol: str = "TCP") -> bool:
-        """Remove a kernel port drop rule."""
-        logger.info("Kernel port drop revoked on %d/%s", port, protocol)
-        return True
+        """Remove tracked kernel port drop rule(s) for the given port and protocol."""
+        try:
+            port_num, protos = self._parse_port_protocols(port, protocol)
+        except (TypeError, ValueError) as e:
+            logger.warning("Rejected port drop removal: %s", e)
+            return False
+
+        all_ok = True
+        for proto in protos:
+            key = (port_num, proto)
+            if not self.dry_run:
+                handle = self._find_port_rule_handle(port_num, proto)
+                if handle is not None:
+                    cmd = [
+                        "nft", "delete", "rule", "inet", config.NFT_TABLE_NAME,
+                        config.NFT_CHAIN_INPUT, "handle", str(handle),
+                    ]
+                    if not self._run_nft(cmd):
+                        all_ok = False
+            self._port_rules.pop(key, None)
+
+        if all_ok:
+            logger.info("Kernel port drop revoked on %d/%s", port_num, "/".join(p.upper() for p in protos))
+        return all_ok
+
+    def _find_port_rule_handle(self, port: int, proto: str) -> Optional[int]:
+        """Lookup nftables handle for an active dport drop rule on Linux."""
+        try:
+            res = subprocess.run(
+                ["nft", "-a", "list", "chain", "inet", config.NFT_TABLE_NAME, config.NFT_CHAIN_INPUT],
+                capture_output=True, text=True, timeout=5,
+            )
+            if res.returncode != 0:
+                return None
+            needle = f"{proto} dport {port} "
+            for line in res.stdout.splitlines():
+                if needle in line and "drop" in line and "# handle " in line:
+                    return int(line.rsplit("# handle ", 1)[-1].strip())
+        except Exception as e:
+            logger.debug("Unable to lookup nft port rule handle: %s", e)
+        return None
 
     # ------------------------------------------------------------------
     # Rule Removal
@@ -437,6 +510,7 @@ class KernelEnforcer:
         )
         return {
             "active_rules": len(self.registry),
+            "active_port_rules": len(self._port_rules),
             "total_blocks": self._total_blocks,
             "total_rate_limits": self._total_rate_limits,
             "total_removes": self._total_removes,
@@ -447,6 +521,9 @@ class KernelEnforcer:
     def list_rules(self) -> List[dict]:
         return [r.to_dict() for r in self.registry.get_all()]
 
+    def list_port_rules(self) -> List[dict]:
+        return list(self._port_rules.values())
+
     def flush_all(self) -> bool:
         """Emergency: remove ALL rules."""
         logger.warning("Flushing ALL firewall rules!")
@@ -455,4 +532,5 @@ class KernelEnforcer:
         if success:
             with self.registry._lock:
                 self.registry._rules.clear()
+            self._port_rules.clear()
         return success
