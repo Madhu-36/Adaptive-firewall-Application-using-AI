@@ -124,9 +124,8 @@ ok "Python dependencies installed"
 # ── Step 5: Directory structure ───────────────────────────────────────────────────
 step "Creating required directories"
 mkdir -p "${PROJECT_DIR}/models"
+mkdir -p "${PROJECT_DIR}/data"
 mkdir -p "${PROJECT_DIR}/logs"
-mkdir -p "${PROJECT_DIR}/models/checkpoints"
-mkdir -p "${PROJECT_DIR}/logs/ppo_tensorboard"
 ok "Directories created"
 
 # ── Step 6: Configure network interface ────────────────────────────────────────────
@@ -135,14 +134,11 @@ if ip link show "$INTERFACE" &>/dev/null; then
     ip link set "$INTERFACE" promisc on
     ok "Interface ${INTERFACE} set to promiscuous mode"
 else
-    warn "Interface ${INTERFACE} not found. Update config/settings.yaml with your interface."
+    warn "Interface ${INTERFACE} not found. Set FW_INTERFACE before starting."
     # List available interfaces for guidance
     echo "  Available interfaces:"
     ip -br link show | awk '{print "    " $1}'
 fi
-
-# Update settings.yaml with the correct interface
-sed -i "s/interface: .*/interface: \"${INTERFACE}\"/g" "${PROJECT_DIR}/config/settings.yaml" 2>/dev/null || true
 
 # ── Step 7: Configure nftables ────────────────────────────────────────────────────
 step "Configuring nftables"
@@ -153,6 +149,7 @@ if command -v nft &>/dev/null; then
     # Create initial table structure (idempotent)
     nft -f - << 'NFTEOF' 2>/dev/null || true
 add table inet firewall_ai
+add set inet firewall_ai blackhole { type ipv4_addr; flags timeout; }
 add chain inet firewall_ai input { type filter hook input priority 0; policy accept; }
 add chain inet firewall_ai rate_limits { type filter hook input priority -10; policy accept; }
 NFTEOF
@@ -163,43 +160,20 @@ else
     apt-get install -y nftables
 fi
 
-# ── Step 8: Enable nftables in settings.yaml ────────────────────────────────────
-step "Enabling nftables in configuration"
-sed -i 's/enabled: false/enabled: true/g' "${PROJECT_DIR}/config/settings.yaml" 2>/dev/null || true
-sed -i 's/simulation_mode: true/simulation_mode: false/g' "${PROJECT_DIR}/config/settings.yaml" 2>/dev/null || true
-ok "Configuration updated"
+# ── Step 8: Export runtime environment ─────────────────────────────────────────────
+step "Setting runtime environment variables"
+export FW_INTERFACE="${INTERFACE}"
+export FW_SIMULATION="false"
+export PYTHONPATH="${PROJECT_DIR}"
+ok "Environment configured (FW_INTERFACE=${FW_INTERFACE}, FW_SIMULATION=false)"
 
 # ── Step 9: Optional ML training ────────────────────────────────────────────────────
 if [[ "$TRAIN_ON_SETUP" == true ]]; then
-    step "Training ML models (this may take 10-20 minutes)"
+    step "Training ML & DRL models"
     cd "$PROJECT_DIR"
-    $PYTHON -c "
-import yaml, numpy as np, sys, os
-sys.path.insert(0, '.')
-from models.behavior_classifier import BehaviorClassifier
-from rl.firewall_env import FirewallEnv
-from rl.ppo_agent import PPOFirewallAgent
-
-with open('config/settings.yaml') as f:
-    config = yaml.safe_load(f)
-
-print('Training anomaly detector...')
-clf = BehaviorClassifier(config)
-rng = np.random.default_rng(42)
-normal_data = rng.standard_normal((10000, 14)).astype('float32')
-clf.train_unsupervised(normal_data, epochs=50)
-clf.save()
-print('Anomaly detector saved.')
-
-print('Training PPO agent...')
-env = FirewallEnv(config, mode='train')
-agent = PPOFirewallAgent(config, env=env)
-agent.initialize()
-agent.train(total_timesteps=200000)
-print('PPO agent saved.')
-print('Training complete!')
-"
-    ok "Models trained and saved"
+    "$VENV_DIR/bin/python" classifier.py
+    "$VENV_DIR/bin/python" drl_agent.py
+    ok "Models trained and saved under models/"
 fi
 
 # ── Step 10: Optional systemd service installation ───────────────────────────────
@@ -215,13 +189,15 @@ Requires=nftables.service
 Type=simple
 User=root
 WorkingDirectory=${PROJECT_DIR}
-ExecStart=${VENV_DIR}/bin/python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1
+ExecStart=${VENV_DIR}/bin/python main.py
 Restart=on-failure
 RestartSec=5
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=firewall-ai
 Environment=PYTHONPATH=${PROJECT_DIR}
+Environment=FW_INTERFACE=${INTERFACE}
+Environment=FW_SIMULATION=false
 
 [Install]
 WantedBy=multi-user.target
@@ -240,24 +216,20 @@ fi
 # ── Step 11: Run tests ─────────────────────────────────────────────────────────────
 step "Running test suite"
 cd "$PROJECT_DIR"
-python -m pytest tests/ -v --tb=short -q 2>&1 | tail -30 || warn "Some tests may have failed (non-fatal)"
+"$VENV_DIR/bin/python" -m pytest tests/ -v --tb=short || warn "Some tests may have failed (non-fatal)"
 ok "Tests complete"
 
 # ── Step 12: Launch the application ──────────────────────────────────────────────────
 if [[ "$INSTALL_SERVICE" != true ]]; then
     step "Starting Adaptive Firewall AI"
     echo -e "${GREEN}${BOLD}"
-    echo "  Dashboard: http://localhost:8000"
-    echo "  API docs:  http://localhost:8000/api/docs"
-    echo "  WebSocket: ws://localhost:8000/ws/events"
+    echo "  Dashboard: http://localhost:8050"
+    echo "  Health:    http://localhost:8050/api/health"
+    echo "  Ports:     http://localhost:8050/api/ports"
     echo -e "${RESET}"
     echo "  Press Ctrl+C to stop."
     echo ""
 
     cd "$PROJECT_DIR"
-    PYTHONPATH="$PROJECT_DIR" python -m uvicorn app.main:app \
-        --host 0.0.0.0 \
-        --port 8000 \
-        --workers 1 \
-        --log-level info
+    exec "$VENV_DIR/bin/python" main.py
 fi

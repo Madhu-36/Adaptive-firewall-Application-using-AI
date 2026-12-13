@@ -120,8 +120,8 @@ LOG_BACKUP_COUNT = 5
 # =============================================================================
 # DASHBOARD
 # =============================================================================
-DASHBOARD_HOST = "0.0.0.0"
-DASHBOARD_PORT = 8050
+DASHBOARD_HOST = os.environ.get("FW_DASHBOARD_HOST", "0.0.0.0")
+DASHBOARD_PORT = int(os.environ.get("FW_DASHBOARD_PORT", "8050"))
 DASHBOARD_DEBUG = False
 DASHBOARD_REFRESH_INTERVAL_MS = 2000 # Live refresh rate
 
