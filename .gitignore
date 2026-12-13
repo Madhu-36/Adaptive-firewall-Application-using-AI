@@ -27,6 +27,16 @@ logs/
 *.log
 debug.log
 
+# Testing caches
+.pytest_cache/
+.coverage
+
+# Local KSCST submission deliverables & private assets
+KSCST_50S_Submission_Documents/
+kscst_assets/
+build_kscst_documents.py
+generate_reference_perfect_documents.py
+
 # OS
 .DS_Store
 Thumbs.db
