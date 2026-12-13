@@ -176,4 +176,164 @@ def test_port_endpoints():
     assert resp_open.status_code == 200
     assert resp_open.get_json()["success"] is True
 
+    # Validation error paths return HTTP 400
+    assert client.post("/api/ports/close", json={"port": "invalid"}).status_code == 400
+    assert client.post("/api/ports/close", json={"port": 70000}).status_code == 400
+    assert client.post("/api/ports/close", json={"port": 80, "protocol": "ICMP"}).status_code == 400
+    assert client.post("/api/ports/open", json={"port": 0}).status_code == 400
+
+
+def test_kernel_enforcer_rules_and_ports(monkeypatch):
+    import asyncio
+    from kernel_enforcer import KernelEnforcer
+
+    monkeypatch.setattr(config, "SIMULATION_MODE", True)
+    enforcer = KernelEnforcer()
+    assert enforcer.dry_run is True
+    assert enforcer.setup_tables() is True
+
+    # Whitelist and invalid IPs are ignored cleanly
+    assert asyncio.run(enforcer.apply_action("127.0.0.1", "DROP_IP", "SYN_FLOOD", 0.99)) == 0.0
+    assert asyncio.run(enforcer.apply_action("not-an-ip", "DROP_IP", "SYN_FLOOD", 0.99)) == 0.0
+    assert len(enforcer.registry) == 0
+
+    # Inject, refresh, escalate, and remove IP rules
+    lat = asyncio.run(enforcer.apply_action("203.0.113.50", "RATE_LIMIT_IP", "PORT_SCAN", 0.75, "probe"))
+    assert lat >= 0.0
+    assert "203.0.113.50" in enforcer.registry
+    asyncio.run(enforcer.apply_action("203.0.113.50", "DROP_IP", "SYN_FLOOD", 0.95, "escalated"))
+    assert enforcer.registry.get("203.0.113.50").action == "DROP_IP"
+
+    # Port quarantine tracking and input validation
+    assert enforcer.inject_port_drop(53, "UDP/TCP") is True
+    assert len(enforcer.list_port_rules()) == 2
+    assert enforcer.inject_port_drop(0, "TCP") is False
+    assert enforcer.inject_port_drop(80, "ICMP") is False
+    assert enforcer.remove_port_drop(53, "UDP/TCP") is True
+    assert len(enforcer.list_port_rules()) == 0
+
+    stats = enforcer.get_stats()
+    assert stats["active_rules"] == 1
+    assert enforcer.flush_all() is True
+    assert len(enforcer.registry) == 0
+
+
+def test_port_sentinel_validation_and_summary():
+    from kernel_enforcer import KernelEnforcer
+    from port_sentinel import PortSentinel
+
+    enforcer = KernelEnforcer()
+    ps = PortSentinel(kernel_enforcer=enforcer)
+
+    bad_port = ps.close_port("abc", "TCP")
+    assert bad_port["success"] is False
+
+    out_of_range = ps.close_port(65536, "TCP")
+    assert out_of_range["success"] is False
+
+    bad_proto = ps.close_port(80, "ICMP")
+    assert bad_proto["success"] is False
+
+    bool_port = ps.open_port(True, "TCP")
+    assert bool_port["success"] is False
+
+    res = ps.close_port(53, "UDP/TCP", reason="Lock DNS")
+    assert res["success"] is True
+    assert len(ps.search(filter_status="BLOCKED")) == 1
+    summary = ps.get_summary()
+    assert summary["blocked_count"] == 1
+    ps.open_port(53, "UDP/TCP")
+
+
+def test_sniffer_flow_table_and_feature_vector():
+    import time
+    from sniffer import FlowTable
+
+    ft = FlowTable(max_flows=2, idle_timeout=0.05)
+    k1 = ("192.168.1.10", "10.0.0.1", 50000, 80, 6)
+    ft.update_or_create(k1, pkt_size=60, is_syn=True, is_rst=False)
+    ft.update_or_create(k1, pkt_size=140, is_syn=False, is_rst=True)
+
+    windowed = ft.collect_windowed(window_sec=5.0)
+    assert len(windowed) == 1
+    vec = windowed[0][1].to_feature_vector()
+    assert vec.shape == (15,)
+    assert vec.dtype == np.float32
+    assert vec[5] == 2.0  # pkt_count
+    assert vec[6] == 200.0  # byte_count
+    assert pytest.approx(vec[13], rel=1e-5) == 0.5  # syn_flag_ratio
+    assert pytest.approx(vec[14], rel=1e-5) == 0.5  # rst_flag_ratio
+
+    # Capacity eviction when exceeding max_flows=2
+    k2 = ("192.168.1.11", "10.0.0.1", 50001, 443, 6)
+    k3 = ("192.168.1.12", "10.0.0.1", 50002, 22, 6)
+    ft.update_or_create(k2, pkt_size=100)
+    ft.update_or_create(k3, pkt_size=100)
+    assert ft.active_count == 2
+
+    time.sleep(0.08)
+    expired = ft.collect_expired()
+    assert len(expired) == 2
+    assert ft.active_count == 0
+
+
+def test_drl_env_fallback_and_self_healing():
+    from drl_agent import FirewallEnv, FirewallPPOAgent
+
+    env = FirewallEnv()
+    obs, info = env.reset(seed=123)
+    assert obs.shape == (8,)
+    assert isinstance(info, dict)
+    next_obs, reward, terminated, truncated, step_info = env.step(config.ACTION_ALLOW)
+    assert next_obs.shape == (8,)
+    assert isinstance(reward, float)
+    assert terminated is False
+    assert truncated is False
+    assert "result" in step_info
+
+    agent = FirewallPPOAgent()
+    assert agent.decide(anomaly_score=0.95, src_ip="127.0.0.1") == (config.ACTION_ALLOW, "ALLOW")
+    assert agent.decide(anomaly_score=0.92, src_ip="45.154.99.10") == (config.ACTION_DROP, "DROP_IP")
+    assert agent.decide(anomaly_score=0.72, src_ip="45.154.99.10") == (config.ACTION_RATE_LIMIT, "RATE_LIMIT_IP")
+
+    # Simulate repeated blocks triggering self-healing rule removal
+    agent._recent_decisions.extend([
+        {"action": config.ACTION_DROP, "anomaly_score": 0.90, "src_ip": "198.51.100.77"},
+        {"action": config.ACTION_DROP, "anomaly_score": 0.88, "src_ip": "198.51.100.77"},
+    ])
+    healed = agent._self_healing_check(
+        config.ACTION_DROP, "DROP_IP", anomaly_score=0.30, src_ip="198.51.100.77"
+    )
+    assert healed == (config.ACTION_REMOVE_RULE, "REMOVE_RULE")
+
+
+def test_geo_determinism_and_dashboard_validation():
+    from geo_intel import GeoIPIntelligence
+    from attack_generator import CyberAttackSimulator
+    from app_dashboard import create_dashboard_app
+    import run
+
+    geo_a = GeoIPIntelligence()
+    geo_b = GeoIPIntelligence()
+    assert geo_a.lookup("8.8.4.4") == geo_b.lookup("8.8.4.4")
+    assert geo_a.lookup("invalid-ip")["cc"] == "UNK"
+
+    sim = CyberAttackSimulator()
+    app = create_dashboard_app(attack_sim=sim)
+    client = app.test_client()
+
+    assert client.get("/api/stats").status_code == 200
+    assert client.get("/api/rules").status_code == 200
+    assert client.get("/api/distribution").status_code == 200
+    assert client.get("/api/geo-distribution").status_code == 200
+    assert client.post("/api/unblock", json={"ip": "bad-ip"}).status_code == 400
+    assert client.post("/api/attack/start", json={"vector": "BAD_VECTOR"}).status_code == 400
+
+    cli_args = run.parse_args(["--host", "127.0.0.1", "--port", "9050", "--simulation", "--dashboard-only"])
+    assert cli_args.host == "127.0.0.1"
+    assert cli_args.port == 9050
+    assert cli_args.simulation is True
+    assert cli_args.dashboard_only is True
+
+
 
