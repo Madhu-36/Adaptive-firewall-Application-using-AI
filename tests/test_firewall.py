@@ -393,5 +393,78 @@ def test_mitre_normalization_and_tactic_summary():
     assert summary["Reconnaissance"] == 2
 
 
+def test_database_ip_query_and_csv_export():
+    with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as tmp:
+        db_path = tmp.name
+    try:
+        db = DatabaseManager(db_path)
+        db.start()
+        db.log_event("198.51.100.88", "SYN_FLOOD", 0.96, "DROP_IP", 0.7, "ACTIVE", "=HYPERLINK()")
+        db.stop()
+
+        rows = db.get_events_by_ip("198.51.100.88")
+        assert len(rows) == 1
+        assert rows[0]["threat_type"] == "SYN_FLOOD"
+
+        csv_text = db.export_csv(limit=10)
+        assert "198.51.100.88" in csv_text
+        assert "'=HYPERLINK()" in csv_text
+    finally:
+        if os.path.exists(db_path):
+            os.remove(db_path)
+
+
+def test_kernel_whitelist_helpers(monkeypatch):
+    from kernel_enforcer import KernelEnforcer
+
+    monkeypatch.setattr(config, "SIMULATION_MODE", True)
+    enforcer = KernelEnforcer()
+    assert enforcer.add_whitelist_ip("10.20.30.40") is True
+    assert "10.20.30.40" in enforcer.list_whitelist()
+    assert enforcer.add_whitelist_ip("invalid") is False
+    assert enforcer.remove_whitelist_ip("127.0.0.1") is False
+    assert enforcer.remove_whitelist_ip("::1") is False
+    assert enforcer.remove_whitelist_ip("10.20.30.40") is True
+    assert "10.20.30.40" not in enforcer.list_whitelist()
+
+
+def test_port_sentinel_extended_catalog():
+    from port_sentinel import WELL_KNOWN_PORTS
+
+    for expected_port in (1883, 5672, 9090, 9200, 11211):
+        assert expected_port in WELL_KNOWN_PORTS
+        assert "service" in WELL_KNOWN_PORTS[expected_port]
+        assert "description" in WELL_KNOWN_PORTS[expected_port]
+
+
+def test_attack_simulator_supported_vectors():
+    from attack_generator import CyberAttackSimulator
+
+    catalog = CyberAttackSimulator.get_supported_vectors()
+    assert set(catalog.keys()) == {
+        "SYN_FLOOD",
+        "STEALTH_PORT_SCAN",
+        "UDP_AMPLIFICATION",
+        "ZERO_DAY_ANOMALY",
+        "BRUTE_FORCE_SSH",
+    }
+    sim = CyberAttackSimulator()
+    bad = sim.start_attack("NON_EXISTENT")
+    assert bad["status"] == "error"
+
+
+def test_classifier_empty_and_bad_dimension():
+    from classifier import AnomalyClassifier
+
+    clf = AnomalyClassifier()
+    assert clf.predict_batch(np.empty((0, 15), dtype=np.float32)) == []
+    with pytest.raises(ValueError):
+        clf.predict_batch(np.zeros((1, 10), dtype=np.float32))
+    stats = clf.get_stats()
+    assert stats["feature_dim"] == 15
+    assert stats["latent_dim"] == 64
+
+
+
 
 
