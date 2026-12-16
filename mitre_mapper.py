@@ -97,10 +97,10 @@ class MitreAttackMapper:
         """
         Return the MITRE ATT&CK taxonomy dictionary for a given threat label.
         """
-        clean_label = str(threat_label).strip().upper()
+        clean_label = str(threat_label).strip().upper().replace("-", "_").replace(" ", "_")
         if clean_label in MITRE_TACTIC_MAP:
             return MITRE_TACTIC_MAP[clean_label]
-        
+
         # Fallback for composite or unknown threat labels
         if "SYN" in clean_label:
             return MITRE_TACTIC_MAP["SYN_FLOOD"]
@@ -116,6 +116,17 @@ class MitreAttackMapper:
             return MITRE_TACTIC_MAP["BRUTE_FORCE_SSH"]
 
         return MITRE_TACTIC_MAP["NORMAL"]
+
+    @staticmethod
+    def get_tactic_summary() -> Dict[str, int]:
+        """Return counts of monitored enterprise techniques grouped by MITRE tactic."""
+        counts: Dict[str, int] = {}
+        for label, meta in MITRE_TACTIC_MAP.items():
+            if label == "NORMAL":
+                continue
+            tactic = meta["tactic"]
+            counts[tactic] = counts.get(tactic, 0) + 1
+        return counts
 
     @staticmethod
     def get_all_matrix_tactics() -> List[Dict[str, Any]]:
