@@ -27,6 +27,39 @@ import config
 
 logger = logging.getLogger("firewall.attack_gen")
 
+SUPPORTED_VECTORS: Dict[str, Dict[str, Any]] = {
+    "SYN_FLOOD": {
+        "name": "TCP SYN Flood",
+        "mitre_id": "T1498.001",
+        "default_intensity": 60,
+        "description": "High-rate half-open TCP SYN saturation campaign",
+    },
+    "STEALTH_PORT_SCAN": {
+        "name": "Stealth Port Scan",
+        "mitre_id": "T1046",
+        "default_intensity": 40,
+        "description": "Low-packet reconnaissance sweep across high-value ports",
+    },
+    "UDP_AMPLIFICATION": {
+        "name": "UDP Amplification Burst",
+        "mitre_id": "T1498.002",
+        "default_intensity": 80,
+        "description": "Jumbo DNS reflection datagram flood from source port 53",
+    },
+    "ZERO_DAY_ANOMALY": {
+        "name": "Zero-Day Polymorphic Anomaly",
+        "mitre_id": "T1071.001",
+        "default_intensity": 30,
+        "description": "Erratic packet sizing and IAT cadence deviating from baseline",
+    },
+    "BRUTE_FORCE_SSH": {
+        "name": "SSH Credential Brute Force",
+        "mitre_id": "T1110.001",
+        "default_intensity": 50,
+        "description": "Repeated automated handshake attempts targeting TCP port 22",
+    },
+}
+
 
 class CyberAttackSimulator:
     """
@@ -47,6 +80,11 @@ class CyberAttackSimulator:
     @property
     def is_active(self) -> bool:
         return self._is_attacking
+
+    @staticmethod
+    def get_supported_vectors() -> Dict[str, Dict[str, Any]]:
+        """Return metadata for supported synthetic Cyberattack Simulation vectors."""
+        return {k: dict(v) for k, v in SUPPORTED_VECTORS.items()}
 
     def get_status(self) -> Dict[str, Any]:
         """Return active simulation telemetry."""
@@ -71,7 +109,7 @@ class CyberAttackSimulator:
                 return {"status": "error", "message": f"Simulation already active ({self._current_vector})"}
 
             vector = vector.upper().strip()
-            valid_vectors = ["SYN_FLOOD", "STEALTH_PORT_SCAN", "UDP_AMPLIFICATION", "ZERO_DAY_ANOMALY", "BRUTE_FORCE_SSH"]
+            valid_vectors = list(SUPPORTED_VECTORS.keys())
             if vector not in valid_vectors:
                 return {"status": "error", "message": f"Invalid vector. Choose from {valid_vectors}"}
 
