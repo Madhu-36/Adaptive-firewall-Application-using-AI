@@ -141,6 +141,12 @@ WELL_KNOWN_PORTS: Dict[int, Dict[str, str]] = {
         "description": "Oracle Database listener service for enterprise RDBMS connections",
         "risk": "HIGH",
     },
+    1883: {
+        "service": "MQTT Broker",
+        "protocol": "TCP",
+        "description": "Message Queuing Telemetry Transport plaintext IoT pub/sub broker",
+        "risk": "MEDIUM",
+    },
     3306: {
         "service": "MySQL / MariaDB",
         "protocol": "TCP",
@@ -157,6 +163,12 @@ WELL_KNOWN_PORTS: Dict[int, Dict[str, str]] = {
         "service": "PostgreSQL",
         "protocol": "TCP",
         "description": "PostgreSQL object-relational database client session listener",
+        "risk": "SENSITIVE",
+    },
+    5672: {
+        "service": "RabbitMQ AMQP",
+        "protocol": "TCP",
+        "description": "Advanced Message Queuing Protocol enterprise broker endpoint",
         "risk": "SENSITIVE",
     },
     5900: {
@@ -195,11 +207,29 @@ WELL_KNOWN_PORTS: Dict[int, Dict[str, str]] = {
         "description": "Secondary SSL/TLS management console or secure microservice API",
         "risk": "LOW",
     },
+    9090: {
+        "service": "Prometheus Metrics",
+        "protocol": "TCP",
+        "description": "Prometheus time-series telemetry scraper and monitoring endpoint",
+        "risk": "SENSITIVE",
+    },
     9092: {
         "service": "Apache Kafka",
         "protocol": "TCP",
         "description": "Distributed real-time streaming pipeline broker & event bus",
         "risk": "SENSITIVE",
+    },
+    9200: {
+        "service": "Elasticsearch REST",
+        "protocol": "TCP",
+        "description": "Elasticsearch search cluster REST API (Protect against open exposure)",
+        "risk": "HIGH",
+    },
+    11211: {
+        "service": "Memcached",
+        "protocol": "TCP/UDP",
+        "description": "Distributed memory caching daemon (UDP amplification risk if exposed)",
+        "risk": "HIGH",
     },
     27017: {
         "service": "MongoDB",
