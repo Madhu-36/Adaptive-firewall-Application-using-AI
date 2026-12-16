@@ -524,6 +524,36 @@ class KernelEnforcer:
     def list_port_rules(self) -> List[dict]:
         return list(self._port_rules.values())
 
+    def add_whitelist_ip(self, ip_str: str) -> bool:
+        """Validate and add a trusted IP to the runtime bypass whitelist."""
+        try:
+            normalized = str(ipaddress.ip_address(str(ip_str).strip()))
+        except ValueError:
+            logger.warning("Rejected invalid whitelist IP: %r", ip_str)
+            return False
+        self._whitelist.add(normalized)
+        logger.info("Added IP to kernel whitelist: %s", normalized)
+        return True
+
+    def remove_whitelist_ip(self, ip_str: str) -> bool:
+        """Remove an IP from the whitelist while preserving loopback safety."""
+        try:
+            normalized = str(ipaddress.ip_address(str(ip_str).strip()))
+        except ValueError:
+            return False
+        if normalized in {"127.0.0.1", "::1"}:
+            logger.warning("Refusing to remove protected loopback %s from whitelist", normalized)
+            return False
+        if normalized in self._whitelist:
+            self._whitelist.remove(normalized)
+            logger.info("Removed IP from kernel whitelist: %s", normalized)
+            return True
+        return False
+
+    def list_whitelist(self) -> List[str]:
+        """Return sorted list of currently whitelisted IP addresses."""
+        return sorted(self._whitelist)
+
     def flush_all(self) -> bool:
         """Emergency: remove ALL rules."""
         logger.warning("Flushing ALL firewall rules!")
