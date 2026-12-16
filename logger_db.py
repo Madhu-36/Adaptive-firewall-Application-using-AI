@@ -22,6 +22,8 @@ Schema:
   )
 """
 
+import csv
+import io
 import json
 import logging
 import os
@@ -352,3 +354,46 @@ class DatabaseManager:
                 "FROM firewall_events GROUP BY threat_type ORDER BY cnt DESC"
             )
             return {row["threat_type"]: row["cnt"] for row in cursor.fetchall()}
+
+    def get_events_by_ip(self, source_ip: str, limit: int = 50) -> List[Dict[str, Any]]:
+        """Retrieve recent firewall events filtered by a specific source IP."""
+        clamped = max(1, min(int(limit), 500))
+        with self._connect() as conn:
+            cursor = conn.execute(
+                "SELECT * FROM firewall_events WHERE source_ip = ? "
+                "ORDER BY id DESC LIMIT ?",
+                (str(source_ip).strip(), clamped),
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+    @staticmethod
+    def _csv_safe(value: Any) -> str:
+        """Prevent CSV spreadsheet formula injection on string exports."""
+        text = str(value if value is not None else "")
+        if text.startswith(("=", "+", "-", "@", "\t", "\r")):
+            return "'" + text
+        return text
+
+    def export_csv(self, limit: int = 200) -> str:
+        """Export recent firewall audit events as RFC-4180 CSV text."""
+        events = self.get_recent_events(limit=max(1, min(int(limit), 1000)))
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow([
+            "id", "timestamp", "source_ip", "threat_type",
+            "anomaly_score", "action_taken", "mitigation_latency_ms",
+            "rule_status", "explanation",
+        ])
+        for ev in events:
+            writer.writerow([
+                ev.get("id", ""),
+                self._csv_safe(ev.get("timestamp", "")),
+                self._csv_safe(ev.get("source_ip", "")),
+                self._csv_safe(ev.get("threat_type", "")),
+                ev.get("anomaly_score", 0.0),
+                self._csv_safe(ev.get("action_taken", "")),
+                ev.get("mitigation_latency_ms", 0.0),
+                self._csv_safe(ev.get("rule_status", "")),
+                self._csv_safe(ev.get("explanation", "")),
+            ])
+        return buf.getvalue()
