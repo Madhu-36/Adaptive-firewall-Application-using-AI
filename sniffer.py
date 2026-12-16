@@ -117,7 +117,7 @@ class FlowRecord:
         except (OSError, struct.error):
             dst_ip_int = 0.0
 
-        return np.array([
+        vec = np.array([
             src_ip_int, dst_ip_int,
             float(self.src_port), float(self.dst_port), float(self.protocol),
             float(self.pkt_count), float(self.byte_count),
@@ -126,6 +126,7 @@ class FlowRecord:
             float(flow_duration),
             float(syn_ratio), float(rst_ratio),
         ], dtype=np.float32)
+        return np.nan_to_num(vec, nan=0.0, posinf=0.0, neginf=0.0)
 
 
 class FlowTable:
@@ -262,6 +263,18 @@ class PacketSniffer:
             "PacketSniffer stopped. Packets: %d, Flows finalized: %d",
             self._packets_captured, self._flows_finalized,
         )
+
+    def get_stats(self) -> dict:
+        """Return live sniffer capture counters and flow table utilization."""
+        return {
+            "interface": self.interface,
+            "simulation_mode": self.simulation_mode,
+            "running": self._running,
+            "packets_captured": self._packets_captured,
+            "flows_finalized": self._flows_finalized,
+            "active_flows": self.flow_table.active_count,
+            "evicted_flows": self.flow_table._evicted_count,
+        }
 
     # ------------------------------------------------------------------
     # Scapy sniffing
