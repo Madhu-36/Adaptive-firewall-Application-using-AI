@@ -465,6 +465,53 @@ def test_classifier_empty_and_bad_dimension():
     assert stats["latent_dim"] == 64
 
 
+def test_dashboard_metrics_and_ioc_endpoints():
+    from app_dashboard import create_dashboard_app
+    from kernel_enforcer import KernelEnforcer
+    from threat_intel import ThreatIntelligenceFeed
+
+    with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as tmp:
+        db_path = tmp.name
+
+    try:
+        db = DatabaseManager(db_path)
+        kernel = KernelEnforcer()
+        feed = ThreatIntelligenceFeed()
+        app = create_dashboard_app(db_manager=db, kernel_enforcer=kernel, threat_intel=feed)
+        client = app.test_client()
+
+        resp_metrics = client.get("/api/metrics")
+        assert resp_metrics.status_code == 200
+        body = resp_metrics.get_data(as_text=True)
+        assert "firewall_events_total" in body
+        assert "firewall_active_port_rules" in body
+
+        resp_summary = client.get("/api/ports/summary")
+        assert resp_summary.status_code == 200
+        summary_json = resp_summary.get_json()
+        assert "total" in summary_json and summary_json["total"] > 0
+
+        resp_add = client.post("/api/threat-intel/add", json={"ip": "203.0.113.200"})
+        assert resp_add.status_code == 200
+        assert resp_add.get_json()["status"] == "added"
+        assert client.post("/api/threat-intel/add", json={"ip": "invalid"}).status_code == 400
+    finally:
+        if os.path.exists(db_path):
+            os.remove(db_path)
+
+
+def test_sniffer_stats_summary():
+    from sniffer import PacketSniffer
+
+    sniffer = PacketSniffer()
+    stats = sniffer.get_stats()
+    assert stats["packets_captured"] == 0
+    assert stats["flows_finalized"] == 0
+    assert stats["active_flows"] == 0
+    assert stats["running"] is False
+
+
+
 
 
 
