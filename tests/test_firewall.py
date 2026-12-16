@@ -3,7 +3,6 @@ import os
 import tempfile
 import numpy as np
 import config
-from classifier import AnomalyClassifier
 from logger_db import DatabaseManager
 
 def test_config_defaults():
@@ -24,11 +23,13 @@ def test_database_manager():
             os.remove(db_path)
 
 def test_classifier_initialization():
+    from classifier import AnomalyClassifier
     clf = AnomalyClassifier()
     assert clf.model.feature_dim == 15
     assert clf.model.latent_dim == 64
 
 def test_classifier_prediction_shape():
+    from classifier import AnomalyClassifier
     clf = AnomalyClassifier()
     dummy_features = np.zeros(15, dtype=np.float32)
     score, threat_label, latent = clf.predict(dummy_features)
@@ -334,6 +335,63 @@ def test_geo_determinism_and_dashboard_validation():
     assert cli_args.port == 9050
     assert cli_args.simulation is True
     assert cli_args.dashboard_only is True
+
+
+def test_ebpf_enforcer_simulation_tracking():
+    from ebpf_core import eBPFEnforcer
+
+    ebpf = eBPFEnforcer(interface="eth0", simulation_mode=True)
+    assert ebpf.block_ip_str("198.51.100.15") is True
+    assert ebpf.block_ip_str("invalid-ip") is False
+    assert ebpf.block_ip(-1) is False
+    assert len(ebpf.list_blocked()) == 1
+
+    ip_u32 = ebpf._ip_to_u32("198.51.100.15")
+    assert ebpf.unblock_ip(ip_u32) is True
+    assert ebpf.unblock_ip(ip_u32) is False
+    stats = ebpf.get_stats()
+    assert stats["active_blocked_ips"] == 0
+    assert stats["total_blocks"] == 1
+    assert stats["total_unblocks"] == 1
+
+
+def test_threat_intel_custom_iocs():
+    from threat_intel import ThreatIntelligenceFeed
+
+    feed = ThreatIntelligenceFeed()
+    assert feed.add_indicator("203.0.113.42") is True
+    assert feed.add_indicator("not-an-ip") is False
+    assert feed.check_ip("203.0.113.42") == 2.5
+    assert "203.0.113.42" in feed.list_indicators()
+    assert feed.get_stats()["custom_indicators"] == 1
+    assert feed.remove_indicator("203.0.113.42") is True
+    assert feed.check_ip("203.0.113.42") == 1.0
+
+
+def test_xai_structured_details_and_sanitization():
+    from xai_explainer import AnomalyExplainer
+
+    explainer = AnomalyExplainer()
+    vec = np.zeros(15, dtype=np.float32)
+    vec[5] = 800.0
+    vec[11] = 0.0002
+    vec[13] = 0.92
+    details = explainer.explain_details(vec)
+    assert details["factor_count"] == 3
+
+    nan_msg = explainer.explain_anomaly(np.array([np.nan, np.inf, 0.0]))
+    assert "[XAI]" in nan_msg
+
+
+def test_mitre_normalization_and_tactic_summary():
+    from mitre_mapper import MitreAttackMapper
+
+    assert MitreAttackMapper.map_threat("stealth-port-scan")["technique_id"] == "T1046"
+    assert MitreAttackMapper.map_threat("udp burst")["technique_id"] == "T1498.002"
+    summary = MitreAttackMapper.get_tactic_summary()
+    assert summary["Impact"] == 2
+    assert summary["Reconnaissance"] == 2
+
 
 
 
