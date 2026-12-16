@@ -497,10 +497,20 @@ class AnomalyClassifier:
         Returns:
             List of (anomaly_score, threat_label, latent_vec) tuples
         """
+        arr = np.asarray(features, dtype=np.float32)
+        if arr.ndim == 1:
+            arr = arr.reshape(1, -1)
+        if arr.size == 0 or len(arr) == 0:
+            return []
+        if arr.shape[1] != config.FEATURE_DIM:
+            raise ValueError(
+                f"Expected feature vector width {config.FEATURE_DIM}, got {arr.shape[1]}"
+            )
+
         if not self._trained:
             self._quick_init()
 
-        scaled = self.scaler.transform(features).astype(np.float32)
+        scaled = self.scaler.transform(arr).astype(np.float32)
         tensor = torch.from_numpy(scaled).to(self.device)
 
         start_t = time.perf_counter()
@@ -512,11 +522,11 @@ class AnomalyClassifier:
             class_probs = torch.softmax(class_logits, dim=1).cpu().numpy()
 
         elapsed_ms = (time.perf_counter() - start_t) * 1000
-        if len(features) == 1:
+        if len(arr) == 1:
             logger.debug("Inference latency: %.3f ms", elapsed_ms)
 
         results = []
-        for i in range(len(features)):
+        for i in range(len(arr)):
             # Normalize reconstruction error to [0, 1]
             raw_error = float(errors[i])
             anomaly_score = min(1.0, raw_error / max(self._threshold_error, 1e-8))
@@ -577,6 +587,17 @@ class AnomalyClassifier:
         except Exception as e:
             logger.error("Error loading model: %s", e)
             return False
+
+    def get_stats(self) -> dict:
+        """Return runtime status, calibrated threshold, and parameter count."""
+        return {
+            "trained": self._trained,
+            "device": str(self.device),
+            "feature_dim": self.model.feature_dim,
+            "latent_dim": self.model.latent_dim,
+            "threshold_error": round(float(self._threshold_error), 6),
+            "model_parameters": sum(p.numel() for p in self.model.parameters()),
+        }
 
 
 # ---------------------------------------------------------------------------
