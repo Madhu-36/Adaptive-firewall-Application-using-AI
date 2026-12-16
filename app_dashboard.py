@@ -2443,6 +2443,26 @@ def create_dashboard_app(
             })
         return jsonify({"status": "synced", "total_tracked": 12})
 
+    @app.route("/api/threat-intel/add", methods=["POST"])
+    def api_threat_intel_add():
+        data = request.get_json(silent=True) or {}
+        ip = str(data.get("ip", "")).strip()
+        if not ip:
+            return jsonify({"status": "error", "message": "IP address is required"}), 400
+        if app.fw_threat_intel and hasattr(app.fw_threat_intel, "add_indicator"):
+            if not app.fw_threat_intel.add_indicator(ip):
+                return jsonify({"status": "error", "message": "Invalid IP address"}), 400
+            return jsonify({
+                "status": "added",
+                "ip": ip,
+                "total_tracked": len(app.fw_threat_intel.malicious_ips),
+            })
+        try:
+            ipaddress.ip_address(ip)
+        except ValueError:
+            return jsonify({"status": "error", "message": "Invalid IP address"}), 400
+        return jsonify({"status": "added", "ip": ip, "total_tracked": 1})
+
     @app.route("/api/self-healing")
     def api_self_healing():
         if app.fw_rl:
@@ -2465,8 +2485,11 @@ def create_dashboard_app(
     @app.route("/api/baseline")
     def api_baseline():
         recon_err = 0.045
+        model_stats = {}
         if app.fw_classifier and hasattr(app.fw_classifier, "_threshold_error"):
             recon_err = float(app.fw_classifier._threshold_error)
+        if app.fw_classifier and hasattr(app.fw_classifier, "get_stats"):
+            model_stats = app.fw_classifier.get_stats()
         return jsonify({
             "calibrated": True,
             "model_type": "LSTM-Autoencoder + Softmax Classification Head",
@@ -2477,6 +2500,7 @@ def create_dashboard_app(
             "baseline_pkt_size_mean": 842.5,
             "baseline_iat_mean": 0.042,
             "reconstruction_p95_error": recon_err,
+            "model_stats": model_stats,
         })
 
     @app.route("/api/pipeline")
@@ -2748,6 +2772,40 @@ def create_dashboard_app(
         protocol = data.get("protocol", "TCP")
         result = ports_engine.open_port(port=port, protocol=protocol)
         return jsonify(result), (200 if result.get("success") else 400)
+
+    @app.route("/api/ports/summary")
+    def api_ports_summary():
+        return jsonify(_get_ports_engine().get_summary())
+
+    @app.route("/api/metrics")
+    def api_metrics():
+        stats = app.fw_db.get_stats() if app.fw_db else {}
+        kernel_stats = app.fw_kernel.get_stats() if app.fw_kernel else {}
+        uptime = round(time.time() - app._start_time, 1)
+        lines = [
+            "# HELP firewall_events_total Total network flow events recorded.",
+            "# TYPE firewall_events_total counter",
+            f"firewall_events_total {int(stats.get('total_events', 0))}",
+            "# HELP firewall_threats_total Total malicious or anomalous events detected.",
+            "# TYPE firewall_threats_total counter",
+            f"firewall_threats_total {int(stats.get('total_threats', 0))}",
+            "# HELP firewall_active_blocks Active block/rate-limit rules in audit store.",
+            "# TYPE firewall_active_blocks gauge",
+            f"firewall_active_blocks {int(stats.get('active_blocks', 0))}",
+            "# HELP firewall_active_kernel_rules Active IP rules in kernel registry.",
+            "# TYPE firewall_active_kernel_rules gauge",
+            f"firewall_active_kernel_rules {int(kernel_stats.get('active_rules', 0))}",
+            "# HELP firewall_active_port_rules Active port quarantine rules.",
+            "# TYPE firewall_active_port_rules gauge",
+            f"firewall_active_port_rules {int(kernel_stats.get('active_port_rules', 0))}",
+            "# HELP firewall_avg_latency_ms Mean rule enforcement latency in milliseconds.",
+            "# TYPE firewall_avg_latency_ms gauge",
+            f"firewall_avg_latency_ms {float(stats.get('avg_latency_ms', 0.0)):.3f}",
+            "# HELP firewall_uptime_seconds SOC dashboard uptime in seconds.",
+            "# TYPE firewall_uptime_seconds gauge",
+            f"firewall_uptime_seconds {uptime:.1f}",
+        ]
+        return app.response_class("\n".join(lines) + "\n", mimetype="text/plain; version=0.0.4")
 
     @app.route("/api/health")
     def api_health():
