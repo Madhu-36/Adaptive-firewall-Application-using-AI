@@ -332,6 +332,29 @@ class FirewallPPOAgent:
         )
         logger.info("PPO training complete")
 
+    @staticmethod
+    def _build_observation(
+        anomaly_score: float,
+        connection_rate: float,
+        packet_loss_rate: float,
+        fp_count: int,
+        active_rules: int,
+        threat_class: float,
+        flow_duration: float,
+        avg_latency: float,
+    ) -> np.ndarray:
+        """Build a bounded float32 8-dim state vector for PPO inference."""
+        return np.array([
+            np.clip(anomaly_score, 0, 1),
+            np.clip(connection_rate, 0, 1),
+            np.clip(packet_loss_rate, 0, 1),
+            np.clip(fp_count / 100.0, 0, 1),
+            np.clip(active_rules / config.MAX_KERNEL_RULES, 0, 1),
+            np.clip(threat_class, 0, 1),
+            np.clip(flow_duration, 0, 1),
+            np.clip(avg_latency, 0, 1),
+        ], dtype=np.float32)
+
     def decide(
         self,
         anomaly_score: float,
@@ -355,16 +378,16 @@ class FirewallPPOAgent:
             # Fallback: rule-based decision if no trained model
             return self._rule_based_fallback(anomaly_score, src_ip)
 
-        obs = np.array([
-            np.clip(anomaly_score, 0, 1),
-            np.clip(connection_rate, 0, 1),
-            np.clip(packet_loss_rate, 0, 1),
-            np.clip(fp_count / 100.0, 0, 1),
-            np.clip(active_rules / config.MAX_KERNEL_RULES, 0, 1),
-            np.clip(threat_class, 0, 1),
-            np.clip(flow_duration, 0, 1),
-            np.clip(avg_latency, 0, 1),
-        ], dtype=np.float32)
+        obs = self._build_observation(
+            anomaly_score=anomaly_score,
+            connection_rate=connection_rate,
+            packet_loss_rate=packet_loss_rate,
+            fp_count=fp_count,
+            active_rules=active_rules,
+            threat_class=threat_class,
+            flow_duration=flow_duration,
+            avg_latency=avg_latency,
+        )
 
         action, _ = self.model.predict(obs, deterministic=True)
         action = int(action)
@@ -467,6 +490,11 @@ class FirewallPPOAgent:
                 for i in range(config.NUM_ACTIONS)
             },
         }
+
+    def reset_self_healing_stats(self) -> None:
+        """Clear accumulated false-positive and decision history trackers."""
+        self._recent_decisions.clear()
+        self._fp_tracker.clear()
 
 
 # ---------------------------------------------------------------------------
