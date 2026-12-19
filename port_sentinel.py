@@ -480,13 +480,38 @@ class PortSentinel:
             "blocked_count": sum(1 for p in all_ports if p["is_blocked"]),
         }
 
-    def search(self, query: str = "", filter_status: str = "ALL") -> List[dict]:
+    def get_port_details(self, port: int) -> dict:
+        """Return detailed status and metadata for a single validated TCP/UDP port."""
+        port_num, _ = self._validate_port_protocol(port, "TCP")
+        for item in self.scan_ports():
+            if item["port"] == port_num:
+                return item
+        return {
+            "port": port_num,
+            "protocol": "TCP",
+            "service": "Unregistered Port",
+            "description": f"Unregistered custom port {port_num}",
+            "status": "CLOSED",
+            "state_label": "Quarantined (Kernel Dropped)" if port_num in self.blocked_ports else "Inactive / Closed",
+            "is_open": False,
+            "is_listening": False,
+            "is_blocked": port_num in self.blocked_ports,
+            "pid": 0,
+            "process_name": "None / Idle",
+            "bind_address": "0.0.0.0",
+            "risk_level": "MEDIUM" if port_num > 1024 else "HIGH",
+            "blocked_at": self.blocked_ports.get(port_num, {}).get("blocked_at"),
+            "reason": self.blocked_ports.get(port_num, {}).get("reason", ""),
+        }
+
+    def search(self, query: str = "", filter_status: str = "ALL", risk_level: str = "") -> List[dict]:
         """
-        Search and filter ports by text query and status.
+        Search and filter ports by text query, operational status, and risk level.
         """
         all_ports = self.scan_ports()
         q = (query or "").strip().lower()
         f_status = (filter_status or "ALL").upper()
+        f_risk = (risk_level or "").strip().upper()
 
         filtered = []
         for p in all_ports:
@@ -498,6 +523,8 @@ class PortSentinel:
             if f_status == "ACTIVE" and not p["is_listening"]:
                 continue
             if f_status == "BLOCKED" and not p["is_blocked"]:
+                continue
+            if f_risk and p["risk_level"].upper() != f_risk:
                 continue
 
             # Search query
