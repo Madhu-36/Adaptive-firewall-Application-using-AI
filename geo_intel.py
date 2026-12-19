@@ -28,6 +28,7 @@ GEO_DATABASE = [
     {"prefix": "10.0.0.0/8", "cc": "LAN", "country": "Local Intranet", "flag": "🏠", "asn": "AS0", "org": "Private RFC-1918", "risk_score": 0.01},
     {"prefix": "172.16.0.0/12", "cc": "LAN", "country": "Local Intranet", "flag": "🏠", "asn": "AS0", "org": "Private RFC-1918", "risk_score": 0.01},
     {"prefix": "127.0.0.0/8", "cc": "LNK", "country": "Loopback", "flag": "🔄", "asn": "AS0", "org": "Localhost", "risk_score": 0.00},
+    {"prefix": "::1/128", "cc": "LNK", "country": "Loopback IPv6", "flag": "🔄", "asn": "AS0", "org": "Localhost", "risk_score": 0.00},
 ]
 
 
@@ -62,22 +63,34 @@ class GeoIPIntelligence:
             {"cc": "IN", "country": "India", "flag": "🇮🇳", "asn": "AS9498", "org": "Bharti Airtel", "risk_score": 0.25},
         ]
 
+    @staticmethod
+    def classify_risk(risk_score: float) -> str:
+        """Map a continuous Geo-IP risk score in [0, 1] to an operational tier."""
+        if risk_score >= 0.80:
+            return "CRITICAL"
+        if risk_score >= 0.60:
+            return "HIGH"
+        if risk_score >= 0.30:
+            return "MEDIUM"
+        return "LOW"
+
     def lookup(self, ip_str: str) -> Dict[str, Any]:
         """
-        Lookup geographic and ASN metadata for an IPv4 address.
-        Returns a dict containing cc, country, flag, asn, org, and risk_score.
+        Lookup geographic and ASN metadata for an IPv4/IPv6 address.
+        Returns a dict containing cc, country, flag, asn, org, risk_score, and risk_tier.
         """
         try:
             ip_obj = ipaddress.ip_address(ip_str)
         except ValueError:
             return {
                 "cc": "UNK", "country": "Unknown", "flag": "🌐",
-                "asn": "AS0", "org": "Invalid IP", "risk_score": 0.50
+                "asn": "AS0", "org": "Invalid IP", "risk_score": 0.50,
+                "risk_tier": "MEDIUM",
             }
 
         # Check explicit CIDR prefixes
         for net, data in self._networks:
-            if ip_obj in net:
+            if ip_obj.version == net.version and ip_obj in net:
                 return {
                     "ip": ip_str,
                     "cc": data["cc"],
@@ -86,6 +99,7 @@ class GeoIPIntelligence:
                     "asn": data["asn"],
                     "org": data["org"],
                     "risk_score": data["risk_score"],
+                    "risk_tier": self.classify_risk(data["risk_score"]),
                 }
 
         # Deterministic CRC32 lookup for simulated external IPs (stable across restarts)
@@ -99,4 +113,5 @@ class GeoIPIntelligence:
             "asn": meta["asn"],
             "org": meta["org"],
             "risk_score": meta["risk_score"],
+            "risk_tier": self.classify_risk(meta["risk_score"]),
         }
