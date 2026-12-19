@@ -40,6 +40,7 @@ def create_dashboard_app(
     mitre_mapper=None,
     attack_sim=None,
     port_sentinel=None,
+    ebpf_enforcer=None,
 ) -> Flask:
     """
     Create and configure the Flask dashboard application.
@@ -57,6 +58,7 @@ def create_dashboard_app(
     app.fw_geo = geo_intel
     app.fw_mitre = mitre_mapper
     app.fw_attack_sim = attack_sim
+    app.fw_ebpf = ebpf_enforcer
     if port_sentinel is not None:
         app.fw_ports = port_sentinel
     else:
@@ -2670,6 +2672,43 @@ def create_dashboard_app(
             return jsonify(app.fw_attack_sim.get_status())
         return jsonify({"is_active": False, "current_vector": "NONE", "packets_injected": 0})
 
+    @app.route("/api/attack/vectors")
+    def api_attack_vectors():
+        from attack_generator import CyberAttackSimulator
+        return jsonify({"vectors": CyberAttackSimulator.get_supported_vectors()})
+
+    @app.route("/api/ebpf")
+    def api_ebpf():
+        if getattr(app, "fw_ebpf", None):
+            return jsonify(app.fw_ebpf.get_stats())
+        return jsonify({
+            "interface": config.NETWORK_INTERFACE,
+            "simulation_mode": True,
+            "xdp_attached": False,
+            "active_blocked_ips": 0,
+            "total_blocks": 0,
+            "total_unblocks": 0,
+        })
+
+    @app.route("/api/whitelist", methods=["GET", "POST", "DELETE"])
+    def api_whitelist():
+        kernel = getattr(app, "fw_kernel", None)
+        if not kernel:
+            if request.method == "GET":
+                return jsonify({"whitelist": list(config.WHITELIST_IPS)})
+            return jsonify({"status": "error", "message": "No kernel enforcer active"}), 400
+        if request.method == "GET":
+            return jsonify({"whitelist": kernel.list_whitelist()})
+        data = request.get_json(silent=True) or {}
+        ip = str(data.get("ip", "")).strip()
+        if request.method == "POST":
+            if not kernel.add_whitelist_ip(ip):
+                return jsonify({"status": "error", "message": "Invalid IP address"}), 400
+            return jsonify({"status": "added", "ip": ip, "whitelist": kernel.list_whitelist()})
+        if not kernel.remove_whitelist_ip(ip):
+            return jsonify({"status": "error", "message": "Cannot remove IP (invalid, missing, or loopback)"}), 400
+        return jsonify({"status": "removed", "ip": ip, "whitelist": kernel.list_whitelist()})
+
     @app.route("/api/mitre")
     def api_mitre():
         if hasattr(app, "fw_mitre") and app.fw_mitre:
@@ -2742,10 +2781,12 @@ def create_dashboard_app(
         ports_engine = _get_ports_engine()
         q = request.args.get("q", "")
         status_filter = request.args.get("status", "ALL")
-        filtered = ports_engine.search(query=q, filter_status=status_filter)
+        risk_filter = request.args.get("risk", "")
+        filtered = ports_engine.search(query=q, filter_status=status_filter, risk_level=risk_filter)
         return jsonify({
             "query": q,
             "status_filter": status_filter,
+            "risk_filter": risk_filter,
             "count": len(filtered),
             "ports": filtered,
         })
