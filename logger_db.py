@@ -397,3 +397,24 @@ class DatabaseManager:
                 self._csv_safe(ev.get("explanation", "")),
             ])
         return buf.getvalue()
+
+    def get_action_distribution(self) -> Dict[str, int]:
+        """Return counts of firewall events grouped by enforcement action."""
+        with self._connect() as conn:
+            cursor = conn.execute(
+                "SELECT action_taken, COUNT(*) as cnt "
+                "FROM firewall_events GROUP BY action_taken ORDER BY cnt DESC"
+            )
+            return {row["action_taken"]: row["cnt"] for row in cursor.fetchall()}
+
+    def prune_events(self, keep_latest: int = 10000) -> int:
+        """Delete older audit rows beyond the most recent keep_latest records."""
+        keep = max(0, int(keep_latest))
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM firewall_events WHERE id NOT IN "
+                "(SELECT id FROM firewall_events ORDER BY id DESC LIMIT ?)",
+                (keep,),
+            )
+            conn.commit()
+            return cur.rowcount or 0
