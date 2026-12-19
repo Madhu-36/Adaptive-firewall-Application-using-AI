@@ -31,3 +31,7 @@ All core parameters are defined in `config.py` and can be customized directly or
 - `RATE_LIMIT_PPS = 100`: Token bucket limit per rate-limited source IP.
 - `MAX_KERNEL_RULES = 10000`: Triggers emergency eviction of the lowest-scoring 20% of rules when reached.
 - `WHITELIST_IPS`: Always contains `["127.0.0.1", "::1"]` to prevent self-lockout.
+
+### Startup Validation & Diagnostics
+- `config.validate_config()`: Invoked automatically during `FirewallOrchestrator.__init__`; validates `0 < RATE_LIMIT_THRESHOLD < ANOMALY_SCORE_THRESHOLD <= 1.0`, `DASHBOARD_PORT` bounds (`1..65535`), `0 < RULE_TTL_DEFAULT <= RULE_TTL_MAX`, and positive capacity limits (`MAX_CONCURRENT_FLOWS`, `MAX_KERNEL_RULES`), raising `ValueError` on invalid settings.
+- `config.get_config_summary()`: Returns a non-sensitive runtime configuration dictionary (`interface`, `simulation_mode`, thresholds, `feature_dim`, `latent_dim`, capacity limits, `rule_ttl_default`, and `dashboard_port`) surfaced by `FirewallOrchestrator.get_system_status()`.

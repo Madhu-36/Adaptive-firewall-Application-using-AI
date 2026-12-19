@@ -2,6 +2,20 @@
 
 All notable changes to the Next-Generation Adaptive Firewall project are documented in this file.
 
+## [2.8.0] - 2026-12-19
+### Added
+- `config.validate_config()` startup invariant checks and `config.get_config_summary()` snapshot helper in `config.py`.
+- IPv6 loopback prefix (`::1/128`), `classify_risk()` severity tiering (`CRITICAL`/`HIGH`/`MEDIUM`/`LOW`), and `"risk_tier"` enrichment in `GeoIPIntelligence`.
+- `get_action_distribution()` and `prune_events(keep_latest=10000)` event-retention helper in `DatabaseManager` (`logger_db.py`).
+- `get_port_details(port)` inspection and `risk_level` filtering in `PortSentinel.search()`.
+- `find_rules_by_threat(threat_type)` and synchronous `prune_expired_sync()` cleanup in `KernelEnforcer`.
+- Dashboard API endpoints in `app_dashboard.py`: `/api/ebpf`, `/api/whitelist` (`GET`/`POST`/`DELETE`), `/api/attack/vectors`, `/api/events/ip/<ip_addr>`, `/api/events/export.csv`, and `?risk=` filtering on `/api/ports/search`.
+- `FirewallOrchestrator` startup `config.validate_config()`, `eBPFEnforcer` initialization (`self.ebpf`) wired into `create_dashboard_app()`, and `get_system_status()` in `main.py`.
+- Updated `docs/api.md` and `docs/architecture.md` with the new endpoints and topology.
+
+### Changed
+- Extracted static `_build_observation()` helper from `FirewallPPOAgent.decide()` and added `reset_self_healing_stats()` in `drl_agent.py`.
+
 ## [2.7.0] - 2026-12-13
 ### Fixed
 - Track active port quarantine rules and validate port/protocol inputs in `KernelEnforcer` and `PortSentinel`, adding Linux nftables rule handle lookup for `remove_port_drop`.

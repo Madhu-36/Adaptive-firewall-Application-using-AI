@@ -33,3 +33,10 @@ Access the **Nexus SOC Dashboard** at `http://localhost:8050`.
 
 ### 4. Audit & Compliance Export
 - Export a timestamped JSON incident log signed with a SHA-256 hash (`sha256_cryptographic_audit_signature`) directly via `/api/export-incident-report`.
+- Export a tabular CSV log of recent firewall events via `GET /api/events/export.csv` (`Content-Disposition: attachment; filename=firewall_events.csv`).
+- Query telemetry for an individual IPv4/IPv6 address using `GET /api/events/ip/<ip_addr>`.
+
+### 5. Runtime Allowlist, Risk Search & eBPF Telemetry
+- Manage trusted IPs dynamically via `GET | POST | DELETE /api/whitelist` (loopback addresses `127.0.0.1` and `::1` remain protected against removal).
+- Filter listening and well-known ports by risk tier via `/api/ports/search?risk=HIGH`.
+- Inspect eBPF/XDP attachment state and blocked-IP counts via `GET /api/ebpf`, and list available synthetic simulation vectors via `GET /api/attack/vectors`.
