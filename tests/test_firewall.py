@@ -602,6 +602,94 @@ def test_kernel_prune_and_threat_lookup():
     assert kernel.registry.get("198.51.100.10") is None
 
 
+def test_dashboard_csv_ip_whitelist_ebpf_vectors():
+    from app_dashboard import create_dashboard_app
+    from ebpf_core import eBPFEnforcer
+    from kernel_enforcer import KernelEnforcer
+
+    with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as tmp:
+        db_path = tmp.name
+
+    try:
+        db = DatabaseManager(db_path)
+        db.start()
+        db.log_event("198.51.100.77", "SYN_FLOOD", 0.94, "DROP_IP", 1.1, "ACTIVE", "syn flood test")
+        db.stop()
+
+        ebpf = eBPFEnforcer(interface="eth0")
+        assert ebpf.block_ip_str("198.51.100.77") is True
+        kernel = KernelEnforcer()
+        app = create_dashboard_app(db_manager=db, kernel_enforcer=kernel, ebpf_enforcer=ebpf)
+        client = app.test_client()
+
+        csv_resp = client.get("/api/events/export.csv")
+        assert csv_resp.status_code == 200
+        assert csv_resp.mimetype == "text/csv"
+        assert "attachment; filename=firewall_events.csv" in csv_resp.headers.get("Content-Disposition", "")
+        assert "198.51.100.77" in csv_resp.get_data(as_text=True)
+
+        ip_resp = client.get("/api/events/ip/198.51.100.77")
+        assert ip_resp.status_code == 200
+        ip_data = ip_resp.get_json()
+        assert ip_data["ip"] == "198.51.100.77"
+        assert ip_data["count"] == 1
+        assert client.get("/api/events/ip/not-an-ip").status_code == 400
+
+        wl_get = client.get("/api/whitelist")
+        assert wl_get.status_code == 200
+        assert "127.0.0.1" in wl_get.get_json()["whitelist"]
+
+        wl_add = client.post("/api/whitelist", json={"ip": "203.0.113.55"})
+        assert wl_add.status_code == 200
+        assert wl_add.get_json()["status"] == "added"
+        assert "203.0.113.55" in wl_add.get_json()["whitelist"]
+        assert client.post("/api/whitelist", json={"ip": "bad-ip"}).status_code == 400
+
+        wl_del = client.delete("/api/whitelist", json={"ip": "203.0.113.55"})
+        assert wl_del.status_code == 200
+        assert wl_del.get_json()["status"] == "removed"
+        assert client.delete("/api/whitelist", json={"ip": "127.0.0.1"}).status_code == 400
+
+        ebpf_resp = client.get("/api/ebpf")
+        assert ebpf_resp.status_code == 200
+        ebpf_data = ebpf_resp.get_json()
+        assert ebpf_data["active_blocked_ips"] == 1
+        assert ebpf_data["total_blocks"] == 1
+
+        vec_resp = client.get("/api/attack/vectors")
+        assert vec_resp.status_code == 200
+        assert "SYN_FLOOD" in vec_resp.get_json()["vectors"]
+
+        risk_resp = client.get("/api/ports/search?risk=HIGH")
+        assert risk_resp.status_code == 200
+        risk_data = risk_resp.get_json()
+        assert risk_data["risk_filter"] == "HIGH"
+        assert risk_data["count"] > 0
+        assert all(p["risk_level"] == "HIGH" for p in risk_data["ports"])
+    finally:
+        if os.path.exists(db_path):
+            os.remove(db_path)
+
+
+def test_drl_observation_and_self_healing_reset():
+    from drl_agent import FirewallPPOAgent
+
+    obs = FirewallPPOAgent._build_observation(1.5, -0.2, 0.4, 250, 50, 0.8, 0.5, 0.25)
+    assert obs.shape == (8,)
+    assert obs.dtype == np.float32
+    assert obs[0] == 1.0
+    assert obs[1] == 0.0
+    assert obs[3] == 1.0
+
+    agent = FirewallPPOAgent()
+    agent.decide(anomaly_score=0.92, src_ip="198.51.100.99", threat_type="SYN_FLOOD")
+    assert agent.get_self_healing_stats()["total_recent_decisions"] >= 1
+    agent.reset_self_healing_stats()
+    stats = agent.get_self_healing_stats()
+    assert stats["total_recent_decisions"] == 0
+    assert stats["fp_tracker"] == {}
+
+
 
 
 
