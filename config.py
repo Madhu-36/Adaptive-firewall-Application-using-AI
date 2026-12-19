@@ -134,3 +134,34 @@ WHITELIST_IPS = [
 ]  # Never block these IPs
 
 SIMULATION_MODE = os.environ.get("FW_SIMULATION", "false").lower() == "true"
+
+
+def validate_config() -> None:
+    """Validate critical threshold, network, and capacity invariants."""
+    if not (0.0 < RATE_LIMIT_THRESHOLD < ANOMALY_SCORE_THRESHOLD <= 1.0):
+        raise ValueError(
+            "Expected 0 < RATE_LIMIT_THRESHOLD < ANOMALY_SCORE_THRESHOLD <= 1.0"
+        )
+    if not (1 <= DASHBOARD_PORT <= 65535):
+        raise ValueError(f"Invalid DASHBOARD_PORT: {DASHBOARD_PORT}")
+    if RULE_TTL_DEFAULT <= 0 or RULE_TTL_DEFAULT > RULE_TTL_MAX:
+        raise ValueError("RULE_TTL_DEFAULT must be in (0, RULE_TTL_MAX]")
+    if MAX_CONCURRENT_FLOWS <= 0 or MAX_KERNEL_RULES <= 0:
+        raise ValueError("Flow and kernel rule capacity limits must be positive")
+
+
+def get_config_summary() -> dict:
+    """Return a non-sensitive runtime configuration snapshot."""
+    return {
+        "interface": NETWORK_INTERFACE,
+        "simulation_mode": SIMULATION_MODE,
+        "anomaly_threshold": ANOMALY_SCORE_THRESHOLD,
+        "rate_limit_threshold": RATE_LIMIT_THRESHOLD,
+        "feature_dim": FEATURE_DIM,
+        "latent_dim": LATENT_DIM,
+        "max_concurrent_flows": MAX_CONCURRENT_FLOWS,
+        "max_kernel_rules": MAX_KERNEL_RULES,
+        "rule_ttl_default": RULE_TTL_DEFAULT,
+        "dashboard_port": DASHBOARD_PORT,
+    }
+
