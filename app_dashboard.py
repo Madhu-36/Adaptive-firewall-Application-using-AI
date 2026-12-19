@@ -2414,6 +2414,27 @@ def create_dashboard_app(
             return jsonify(events)
         return jsonify([])
 
+    @app.route("/api/events/ip/<path:ip_addr>")
+    def api_events_by_ip(ip_addr):
+        try:
+            normalized = str(ipaddress.ip_address(ip_addr.strip()))
+        except ValueError:
+            return jsonify({"status": "error", "message": "Invalid IP address"}), 400
+        limit = max(1, min(request.args.get("limit", 50, type=int), 500))
+        events = app.fw_db.get_events_by_ip(normalized, limit=limit) if app.fw_db else []
+        return jsonify({"ip": normalized, "count": len(events), "events": events})
+
+    @app.route("/api/events/export.csv")
+    def api_events_export_csv():
+        limit = max(1, min(request.args.get("limit", 200, type=int), 1000))
+        if app.fw_db and hasattr(app.fw_db, "export_csv"):
+            csv_body = app.fw_db.export_csv(limit=limit)
+        else:
+            csv_body = "id,timestamp,source_ip,threat_type,anomaly_score,action_taken,mitigation_latency_ms,rule_status,explanation\r\n"
+        response = app.response_class(csv_body, mimetype="text/csv")
+        response.headers["Content-Disposition"] = "attachment; filename=firewall_events.csv"
+        return response
+
     @app.route("/api/distribution")
     def api_distribution():
         if app.fw_db:
