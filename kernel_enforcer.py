@@ -554,6 +554,29 @@ class KernelEnforcer:
         """Return sorted list of currently whitelisted IP addresses."""
         return sorted(self._whitelist)
 
+    def find_rules_by_threat(self, threat_type: str) -> List[dict]:
+        """Return active rules matching a given threat label."""
+        needle = str(threat_type).strip().upper()
+        return [
+            r.to_dict()
+            for r in self.registry.get_all()
+            if r.threat_type.upper() == needle
+        ]
+
+    def prune_expired_sync(self) -> int:
+        """Synchronously expire and remove stale rules without spawning an event loop."""
+        expired = self.registry.get_expired()
+        for rule in expired:
+            if rule.action == "DROP_IP":
+                cmd = [
+                    "nft", "delete", "element", "inet", config.NFT_TABLE_NAME,
+                    config.NFT_SET_BLACKHOLE, "{", rule.src_ip, "}",
+                ]
+                self._run_nft(cmd)
+            self.registry.remove(rule.src_ip)
+            self._total_removes += 1
+        return len(expired)
+
     def flush_all(self) -> bool:
         """Emergency: remove ALL rules."""
         logger.warning("Flushing ALL firewall rules!")
