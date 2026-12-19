@@ -42,6 +42,7 @@ from xai_explainer import AnomalyExplainer
 from geo_intel import GeoIPIntelligence
 from mitre_mapper import MitreAttackMapper
 from attack_generator import CyberAttackSimulator
+from ebpf_core import eBPFEnforcer
 
 
 logger = logging.getLogger("firewall.main")
@@ -54,6 +55,8 @@ class FirewallOrchestrator:
     """
 
     def __init__(self):
+        # Validate runtime configuration before initializing subsystems
+        config.validate_config()
         # Initialize logging
         setup_logging()
         logger.info("="*60)
@@ -75,6 +78,10 @@ class FirewallOrchestrator:
         self.classifier = AnomalyClassifier()
         self.rl_agent = FirewallPPOAgent()
         self.enforcer = KernelEnforcer()
+        self.ebpf = eBPFEnforcer(
+            interface=config.NETWORK_INTERFACE,
+            simulation_mode=config.SIMULATION_MODE,
+        )
         self.threat_intel = ThreatIntelligenceFeed()
         self.explainer = AnomalyExplainer()
         self.geo_intel = GeoIPIntelligence()
@@ -263,6 +270,7 @@ class FirewallOrchestrator:
             mitre_mapper=self.mitre_mapper,
             attack_sim=self.attack_sim,
             port_sentinel=self.port_sentinel,
+            ebpf_enforcer=self.ebpf,
         )
 
         def run_flask():
@@ -339,6 +347,18 @@ class FirewallOrchestrator:
             task.cancel()
 
         logger.info("Firewall shutdown complete.")
+
+    def get_system_status(self) -> dict:
+        """Return a consolidated health and counter snapshot across subsystems."""
+        return {
+            "running": self._running,
+            "config": config.get_config_summary(),
+            "sniffer": self.sniffer.get_stats(),
+            "kernel": self.enforcer.get_stats(),
+            "ebpf": self.ebpf.get_stats(),
+            "threat_intel": self.threat_intel.get_stats(),
+            "classifier": self.classifier.get_stats(),
+        }
 
 
 def main():
