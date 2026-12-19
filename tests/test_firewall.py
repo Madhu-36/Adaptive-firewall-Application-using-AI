@@ -511,6 +511,97 @@ def test_sniffer_stats_summary():
     assert stats["running"] is False
 
 
+def test_config_validation_and_summary(monkeypatch):
+    config.validate_config()
+    summary = config.get_config_summary()
+    assert summary["dashboard_port"] == config.DASHBOARD_PORT
+    assert "anomaly_threshold" in summary
+    assert "rate_limit_threshold" in summary
+
+    monkeypatch.setattr(config, "RATE_LIMIT_THRESHOLD", config.ANOMALY_SCORE_THRESHOLD + 0.05)
+    with pytest.raises(ValueError):
+        config.validate_config()
+
+
+def test_geo_ipv6_and_risk_tiers():
+    from geo_intel import GeoIPIntelligence
+
+    geo = GeoIPIntelligence()
+    loopback = geo.lookup("::1")
+    assert loopback["cc"] == "LNK"
+    assert loopback["risk_tier"] == "LOW"
+    assert geo.classify_risk(0.85) == "CRITICAL"
+    assert geo.classify_risk(0.65) == "HIGH"
+    assert geo.classify_risk(0.40) == "MEDIUM"
+    assert geo.classify_risk(0.10) == "LOW"
+    assert geo.lookup("185.112.98.44")["risk_tier"] == "CRITICAL"
+
+
+def test_database_action_dist_and_pruning():
+    with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as tmp:
+        db_path = tmp.name
+
+    try:
+        db = DatabaseManager(db_path)
+        db.start()
+        db.log_event("198.51.100.1", "SYN_FLOOD", 0.95, "DROP_IP", 1.2, "ACTIVE", "test drop")
+        db.log_event("198.51.100.2", "NORMAL", 0.12, "ALLOW", 0.4, "NONE", "ok")
+        db.log_event("198.51.100.3", "PORT_SCAN", 0.72, "RATE_LIMIT_IP", 0.9, "ACTIVE", "scan")
+        db.stop()
+
+        dist = db.get_action_distribution()
+        assert dist["DROP_IP"] == 1
+        assert dist["ALLOW"] == 1
+        assert dist["RATE_LIMIT_IP"] == 1
+
+        deleted = db.prune_events(keep_latest=1)
+        assert deleted == 2
+        assert len(db.get_recent_events(10)) == 1
+    finally:
+        if os.path.exists(db_path):
+            os.remove(db_path)
+
+
+def test_port_details_and_risk_search():
+    from port_sentinel import PortSentinel
+
+    sentinel = PortSentinel()
+    d8050 = sentinel.get_port_details(8050)
+    assert d8050["port"] == 8050
+    assert isinstance(d8050["service"], str)
+
+    custom = sentinel.get_port_details(44444)
+    assert custom["port"] == 44444
+    assert custom["risk_level"] == "MEDIUM"
+
+    with pytest.raises(ValueError):
+        sentinel.get_port_details(70000)
+
+    high_ports = sentinel.search(risk_level="HIGH")
+    assert len(high_ports) > 0
+    assert all(p["risk_level"] == "HIGH" for p in high_ports)
+
+
+def test_kernel_prune_and_threat_lookup():
+    import asyncio
+    from kernel_enforcer import KernelEnforcer
+
+    kernel = KernelEnforcer()
+    asyncio.run(kernel.apply_action("198.51.100.10", "DROP_IP", "SYN_FLOOD", 0.95, "unit test"))
+
+    matches = kernel.find_rules_by_threat("syn_flood")
+    assert len(matches) == 1
+    assert matches[0]["src_ip"] == "198.51.100.10"
+
+    rule = kernel.registry.get("198.51.100.10")
+    assert rule is not None
+    rule.ttl_sec = -1.0
+
+    pruned = kernel.prune_expired_sync()
+    assert pruned == 1
+    assert kernel.registry.get("198.51.100.10") is None
+
+
 
 
 
