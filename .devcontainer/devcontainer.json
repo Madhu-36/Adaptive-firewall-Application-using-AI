@@ -1,6 +1,11 @@
 {
   "name": "Nexus Adaptive Firewall AI (GitHub Live)",
   "image": "mcr.microsoft.com/devcontainers/python:3.11",
+  "features": {
+    "ghcr.io/devcontainers/features/sshd:1": {
+      "version": "latest"
+    }
+  },
   "containerEnv": {
     "FW_SIMULATION": "true",
     "FW_DASHBOARD_HOST": "0.0.0.0",

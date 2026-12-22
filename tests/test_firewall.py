@@ -682,12 +682,20 @@ def test_drl_observation_and_self_healing_reset():
     assert obs[3] == 1.0
 
     agent = FirewallPPOAgent()
-    agent.decide(anomaly_score=0.92, src_ip="198.51.100.99", threat_type="SYN_FLOOD")
-    assert agent.get_self_healing_stats()["total_recent_decisions"] >= 1
-    agent.reset_self_healing_stats()
+    assert agent.decide(anomaly_score=0.92, src_ip="198.51.100.99") == (config.ACTION_DROP, "DROP_IP")
+    agent._recent_decisions.extend([
+        {"action": config.ACTION_DROP, "anomaly_score": 0.90, "src_ip": "198.51.100.99"},
+        {"action": config.ACTION_DROP, "anomaly_score": 0.88, "src_ip": "198.51.100.99"},
+    ])
+    agent._self_healing_check(config.ACTION_DROP, "DROP_IP", anomaly_score=0.30, src_ip="198.51.100.99")
     stats = agent.get_self_healing_stats()
-    assert stats["total_recent_decisions"] == 0
-    assert stats["fp_tracker"] == {}
+    assert stats["total_recent_decisions"] >= 2
+    assert stats["fp_tracker"].get("198.51.100.99") == 1
+
+    agent.reset_self_healing_stats()
+    cleared = agent.get_self_healing_stats()
+    assert cleared["total_recent_decisions"] == 0
+    assert cleared["fp_tracker"] == {}
 
 
 
