@@ -1,0 +1,25 @@
+{
+  "name": "Nexus Adaptive Firewall AI (GitHub Live)",
+  "image": "mcr.microsoft.com/devcontainers/python:3.11",
+  "containerEnv": {
+    "FW_SIMULATION": "true",
+    "FW_DASHBOARD_HOST": "0.0.0.0",
+    "FW_DASHBOARD_PORT": "8050",
+    "PYTHONDONTWRITEBYTECODE": "1",
+    "PYTHONUNBUFFERED": "1"
+  },
+  "forwardPorts": [8050],
+  "portsAttributes": {
+    "8050": {
+      "label": "Nexus SOC Dashboard",
+      "onAutoForward": "openPreview"
+    }
+  },
+  "postCreateCommand": "bash .devcontainer/setup.sh",
+  "postStartCommand": "bash .devcontainer/start-live.sh",
+  "customizations": {
+    "vscode": {
+      "extensions": ["ms-python.python"]
+    }
+  }
+}
